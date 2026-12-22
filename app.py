@@ -4,6 +4,8 @@ import pandas as pd
 import numpy as np
 import joblib
 from pathlib import Path
+import json
+from validation import validate_student_input
 
 
 # --------------------------------------------------
@@ -395,6 +397,45 @@ if "prediction_result" not in st.session_state:
 
 
 # --------------------------------------------------
+# VALIDATED PREDICTION FUNCTION
+# --------------------------------------------------
+
+def generate_prediction(payload):
+    """Validate student inputs and return the prediction and profile."""
+    validated_data = validate_student_input(payload)
+    input_data = pd.DataFrame([validated_data])
+
+    prediction = float(model.predict(input_data)[0])
+
+    if not np.isfinite(prediction):
+        raise ValueError("The model returned an invalid prediction.")
+
+    prediction = float(np.clip(prediction, 10, 100))
+
+    return {
+        "score": round(prediction, 2),
+        "hours": validated_data["Hours Studied"],
+        "previous": validated_data["Previous Scores"],
+        "sleep": validated_data["Sleep Hours"],
+        "papers": validated_data["Sample Question Papers Practiced"],
+        "activities": (
+            "Yes" if validated_data["Extracurricular Activities"] == 1
+            else "No"
+        )
+    }
+
+
+def reject_duplicate_keys(pairs):
+    """Reject repeated field names in uploaded JSON."""
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f"Duplicate JSON field: {key}")
+        data[key] = value
+    return data
+
+
+# --------------------------------------------------
 # MAIN DASHBOARD LAYOUT
 # --------------------------------------------------
 
@@ -470,53 +511,106 @@ with input_col:
         )
 
 
-    # Generate Prediction
+    # Generate prediction from manual input
 
     if submitted:
 
-        input_data = pd.DataFrame({
+        payload = {
+            "Hours Studied": hours_studied,
+            "Previous Scores": previous_scores,
+            "Extracurricular Activities": 1 if activities == "Yes" else 0,
+            "Sleep Hours": sleep_hours,
+            "Sample Question Papers Practiced": practice_papers
+        }
 
-            "Hours Studied": [
-                hours_studied
-            ],
+        st.session_state.prediction_result = None
 
-            "Previous Scores": [
-                previous_scores
-            ],
+        try:
+            st.session_state.prediction_result = generate_prediction(payload)
+            st.success("Input validation successful!")
 
-            "Extracurricular Activities": [
-                1 if activities == "Yes" else 0
-            ],
+        except ValueError as error:
+            st.error(str(error).replace("\n", "\n\n"))
 
-            "Sleep Hours": [
-                sleep_hours
-            ],
-
-            "Sample Question Papers Practiced": [
-                practice_papers
-            ]
-
-        })
+        except Exception:
+            st.error("Prediction failed. Please check the input and try again.")
 
 
-        prediction = model.predict(input_data)[0]
+    # --------------------------------------------------
+    # JSON FILE UPLOAD AND PREDICTION
+    # --------------------------------------------------
 
-        # Restrict output to the observed target range
-        prediction = float(
-            np.clip(prediction, 10, 100)
+    st.write("")
+
+    with st.expander("Predict Using JSON File"):
+
+        st.caption(
+            "Download the sample JSON, edit the five inputs, "
+            "and upload it to validate and predict. "
+            "For extracurricular activities, use 1 for Yes or 0 for No."
         )
 
-
-        st.session_state.prediction_result = {
-
-            "score": round(prediction, 2),
-            "hours": hours_studied,
-            "previous": previous_scores,
-            "sleep": sleep_hours,
-            "papers": practice_papers,
-            "activities": activities
-
+        sample_data = {
+            "Hours Studied": 7,
+            "Previous Scores": 85,
+            "Extracurricular Activities": 1,
+            "Sleep Hours": 8,
+            "Sample Question Papers Practiced": 5
         }
+
+        st.download_button(
+            label="Download Sample JSON",
+            data=json.dumps(sample_data, indent=4),
+            file_name="sample_input.json",
+            mime="application/json",
+            use_container_width=True
+        )
+
+        uploaded_file = st.file_uploader(
+            "Upload Student JSON File",
+            type=["json"],
+            help="Upload a JSON object with all five required fields (max 10 KB)."
+        )
+
+        if st.button("Validate and Predict", use_container_width=True):
+
+            # Clear old results when a new prediction is attempted.
+            st.session_state.prediction_result = None
+
+            if uploaded_file is None:
+                st.warning("Please upload a JSON file.")
+
+            else:
+
+                try:
+                    if uploaded_file.size > 10240:
+                        raise ValueError("JSON file must be 10 KB or smaller.")
+
+                    payload = json.loads(
+                        uploaded_file.getvalue(),
+                        object_pairs_hook=reject_duplicate_keys
+                    )
+
+                    st.session_state.prediction_result = generate_prediction(
+                        payload
+                    )
+
+                    st.success("JSON validated successfully. Prediction generated!")
+
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    st.error(
+                        "Invalid JSON format. Please upload a correctly "
+                        "formatted JSON file."
+                    )
+
+                except ValueError as error:
+                    st.error(
+                        "Validation failed:\n\n"
+                        + str(error).replace("\n", "\n\n")
+                    )
+
+                except Exception:
+                    st.error("An unexpected prediction error occurred.")
 
 
 # --------------------------------------------------
@@ -552,9 +646,8 @@ with result_col:
             <h3>Awaiting Prediction</h3>
 
             <div class="result-description">
-                Complete the student profile and select
-                Predict Student Performance to view
-                the estimated result.
+                Complete the student profile or upload a valid JSON file
+                to view the estimated result.
             </div>
 
         </div>
